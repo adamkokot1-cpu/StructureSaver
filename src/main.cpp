@@ -262,6 +262,8 @@ struct StructureInfo {
     std::string name;
     int objects = 0;
     int colors = 0;
+    std::string objectString;
+    std::map<int, ccColor3B> colorMap; // zapisane kolory kanalow (do podgladu)
 };
 
 StructureInfo readInfo(std::filesystem::path const& path) {
@@ -278,8 +280,30 @@ StructureInfo readInfo(std::filesystem::path const& path) {
         auto objs = root["objects"].asString().unwrapOr("");
         info.objects = static_cast<int>(std::count(objs.begin(), objs.end(), ';'));
     }
+    info.objectString = root["objects"].asString().unwrapOr("");
+
+    std::map<int, std::map<std::string, std::string>> raw;
     if (root["colors"].isArray()) {
-        for (auto const& c : root["colors"]) { (void)c; info.colors++; }
+        for (auto const& c : root["colors"]) {
+            info.colors++;
+            int id = static_cast<int>(c["id"].asInt().unwrapOr(0));
+            raw[id] = parseColorString(c["data"].asString().unwrapOr(""));
+        }
+    }
+    for (auto& [id, m] : raw) {
+        // jesli kanal kopiuje kolor innego kanalu, bierzemy tamten
+        auto* cur = &m;
+        for (int depth = 0; depth < 10; depth++) {
+            int copyId = cur->count("9") ? toInt((*cur)["9"]) : 0;
+            auto it = raw.find(copyId);
+            if (copyId == 0 || it == raw.end()) break;
+            cur = &it->second;
+        }
+        info.colorMap[id] = ccColor3B{
+            static_cast<GLubyte>(toInt((*cur)["1"])),
+            static_cast<GLubyte>(toInt((*cur)["2"])),
+            static_cast<GLubyte>(toInt((*cur)["3"])),
+        };
     }
     return info;
 }
@@ -545,6 +569,27 @@ class LibraryLayer : public SSBaseLayer {
         return true;
     }
 
+    // Rysuje budowle tak jak GD rysuje podglad w Custom Objects,
+    // a potem koloruje obiekty zapisanymi kolorami.
+    CCNode* makePreview(ss::StructureInfo const& info) {
+        if (info.objectString.empty()) return nullptr;
+        auto objects = CCArray::create();
+        auto sprite = m_ui->spriteFromObjectString(
+            gd::string(info.objectString), false, false, 1000, objects, nullptr, nullptr
+        );
+        if (!sprite) return nullptr;
+
+        for (auto obj : CCArrayExt<GameObject*>(objects)) {
+            auto base = info.colorMap.find(ss::effectiveChannel(obj->m_baseColor));
+            if (base != info.colorMap.end()) obj->updateMainColor(base->second);
+            if (obj->m_detailColor) {
+                auto detail = info.colorMap.find(ss::effectiveChannel(obj->m_detailColor));
+                if (detail != info.colorMap.end()) obj->updateSecondaryColor(detail->second);
+            }
+        }
+        return sprite;
+    }
+
     CCNode* makeRow(int idx, ss::StructureInfo const& info) {
         auto row = CCNode::create();
         row->setContentSize({ LIST_W, ROW_H });
@@ -556,12 +601,22 @@ class LibraryLayer : public SSBaseLayer {
         bg->setPosition(ccp(LIST_W / 2, ROW_H / 2));
         row->addChild(bg);
 
+        // podglad budowli
+        constexpr float PREVIEW = 32.f;
+        if (auto preview = this->makePreview(info)) {
+            auto size = preview->getContentSize();
+            float sc = std::min({ PREVIEW / std::max(size.width, 1.f), PREVIEW / std::max(size.height, 1.f), 1.5f });
+            preview->setScale(sc);
+            preview->setPosition(ccp(8 + PREVIEW / 2, ROW_H / 2));
+            row->addChild(preview);
+        }
+
         std::string name = info.name;
         if (name.size() > 22) name = name.substr(0, 21) + "...";
         auto nameLbl = CCLabelBMFont::create(name.c_str(), "bigFont.fnt");
         nameLbl->setAnchorPoint({ 0, .5f });
-        nameLbl->limitLabelWidth(170, .45f, .1f);
-        nameLbl->setPosition(ccp(10, ROW_H / 2 + 6));
+        nameLbl->limitLabelWidth(135, .45f, .1f);
+        nameLbl->setPosition(ccp(48, ROW_H / 2 + 6));
         row->addChild(nameLbl);
 
         auto infoLbl = CCLabelBMFont::create(
@@ -569,7 +624,7 @@ class LibraryLayer : public SSBaseLayer {
         );
         infoLbl->setAnchorPoint({ 0, .5f });
         infoLbl->setScale(.55f);
-        infoLbl->setPosition(ccp(10, ROW_H / 2 - 9));
+        infoLbl->setPosition(ccp(48, ROW_H / 2 - 9));
         row->addChild(infoLbl);
 
         auto menu = CCMenu::create();

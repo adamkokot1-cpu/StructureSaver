@@ -1,0 +1,14 @@
+{
+	"geode": "5.0.0",
+	"gd": {
+		"win": "2.2081",
+		"android": "2.2081",
+		"mac": "2.2081",
+		"ios": "2.2081"
+	},
+	"id": "twojnick.structure-saver",
+	"name": "Structure Saver",
+	"version": "v1.0.0",
+	"developer": "TwojNick",
+	"description": "Zapisuj zaznaczone budowle razem z kolorami i wklejaj je do innych poziomów."
+}

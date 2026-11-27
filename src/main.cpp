@@ -146,6 +146,23 @@ std::string remapObjectString(std::string const& s, std::map<int, int> const& re
     return out;
 }
 
+// Zapis koloru kanalu w formacie GD ("1_r_2_g_3_b_...")
+std::string colorActionToString(ColorAction* a, int id) {
+    auto const& hsv = a->m_copyHSV;
+    return fmt::format(
+        "1_{}_2_{}_3_{}_4_{}_5_{}_6_{}_7_{}_9_{}_10_{}a{}a{}a{}a{}_17_{}",
+        a->m_fromColor.r, a->m_fromColor.g, a->m_fromColor.b,
+        a->m_playerColor,
+        a->m_blending ? 1 : 0,
+        id,
+        a->m_fromOpacity,
+        a->m_copyID,
+        hsv.h, hsv.s, hsv.v,
+        hsv.absoluteSaturation ? 1 : 0, hsv.absoluteBrightness ? 1 : 0,
+        a->m_copyOpacity ? 1 : 0
+    );
+}
+
 // ------------------------------------------------------------
 //  ZAPIS
 // ------------------------------------------------------------
@@ -193,7 +210,7 @@ void saveSelection(EditorUI* ui, std::string const& rawName) {
 
         auto action = em->getColorAction(id);
         if (!action) continue;
-        std::string data = action->getSaveString();
+        std::string data = colorActionToString(action, id);
 
         auto m = parseColorString(data);
         if (m.count("9")) {

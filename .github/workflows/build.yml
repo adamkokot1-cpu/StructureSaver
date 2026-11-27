@@ -34,6 +34,7 @@ jobs:
           sdk: given
           bindings: geode-sdk/bindings
           bindings-ref: 1605f500d053f8de122bf5c7dc6d17c24866e02e
+          configure-args: -DSKIP_BUILDING_CODEGEN=OFF
           combine: true
           target: ${{ matrix.config.target }}
 

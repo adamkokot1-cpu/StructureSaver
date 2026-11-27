@@ -5,12 +5,14 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/ui/TextInput.hpp>
+#include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/utils/file.hpp>
 #include <matjson.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -66,7 +68,7 @@ std::filesystem::path structuresDir() {
 std::string sanitizeName(std::string name) {
     std::string out;
     for (char c : name) {
-        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ' ') out += c;
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ' ' || c == '(' || c == ')') out += c;
     }
     while (!out.empty() && out.back() == ' ') out.pop_back();
     if (out.empty()) out = "budowla";
@@ -84,6 +86,16 @@ std::vector<std::filesystem::path> listStructures() {
     }
     std::sort(files.begin(), files.end());
     return files;
+}
+
+// Jesli nazwa jest zajeta, dopisuje (2), (3)...
+std::string uniqueName(std::string const& base) {
+    auto dir = structuresDir();
+    std::string name = base;
+    for (int i = 2; std::filesystem::exists(dir / (name + ".json")); i++) {
+        name = fmt::format("{} ({})", base, i);
+    }
+    return name;
 }
 
 // Kanal, ktorego obiekt naprawde uzywa (0 = domyslny kanal obiektu)
@@ -166,11 +178,11 @@ std::string colorActionToString(ColorAction* a, int id) {
 // ------------------------------------------------------------
 //  ZAPIS
 // ------------------------------------------------------------
-void saveSelection(EditorUI* ui, std::string const& rawName) {
+bool saveSelection(EditorUI* ui, std::string const& rawName) {
     auto selected = ui->getSelectedObjects();
     if (!selected || selected->count() == 0) {
         Notification::create("Najpierw zaznacz jakies obiekty!", NotificationIcon::Warning)->show();
-        return;
+        return false;
     }
 
     auto em = ui->m_editorLayer->m_levelSettings->m_effectManager;
@@ -223,9 +235,10 @@ void saveSelection(EditorUI* ui, std::string const& rawName) {
         }));
     }
 
-    std::string name = sanitizeName(rawName);
+    std::string name = uniqueName(sanitizeName(rawName));
     auto root = matjson::makeObject({
         { "name", name },
+        { "count", static_cast<int>(selected->count()) },
         { "objects", objectString },
         { "colors", matjson::Value(colors) },
     });
@@ -234,12 +247,59 @@ void saveSelection(EditorUI* ui, std::string const& rawName) {
     auto res = geode::utils::file::writeString(path, root.dump());
     if (!res) {
         Notification::create("Nie udalo sie zapisac :(", NotificationIcon::Error)->show();
-        return;
+        return false;
     }
     Notification::create(
-        fmt::format("Zapisano \"{}\" ({} obiektow, {} kolorow)", name, selected->count(), colors.size()),
+        fmt::format("Dodano \"{}\" do biblioteki", name),
         NotificationIcon::Success
     )->show();
+    return true;
+}
+
+// Informacje o budowli do wyswietlenia w bibliotece
+struct StructureInfo {
+    std::filesystem::path path;
+    std::string name;
+    int objects = 0;
+    int colors = 0;
+};
+
+StructureInfo readInfo(std::filesystem::path const& path) {
+    StructureInfo info;
+    info.path = path;
+    info.name = path.stem().string();
+    auto content = geode::utils::file::readString(path);
+    if (!content) return info;
+    auto parsed = matjson::parse(content.unwrap());
+    if (!parsed) return info;
+    auto root = parsed.unwrap();
+    info.objects = static_cast<int>(root["count"].asInt().unwrapOr(0));
+    if (info.objects == 0) {
+        auto objs = root["objects"].asString().unwrapOr("");
+        info.objects = static_cast<int>(std::count(objs.begin(), objs.end(), ';'));
+    }
+    if (root["colors"].isArray()) {
+        for (auto const& c : root["colors"]) { (void)c; info.colors++; }
+    }
+    return info;
+}
+
+bool renameStructure(std::filesystem::path const& path, std::string const& rawName) {
+    std::string name = sanitizeName(rawName);
+    if (name == path.stem().string()) return true;
+    name = uniqueName(name);
+    auto newPath = structuresDir() / (name + ".json");
+
+    auto content = geode::utils::file::readString(path);
+    if (!content) return false;
+    auto parsed = matjson::parse(content.unwrap());
+    if (!parsed) return false;
+    auto root = parsed.unwrap();
+    root["name"] = name;
+    if (!geode::utils::file::writeString(newPath, root.dump())) return false;
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    return true;
 }
 
 // ------------------------------------------------------------
@@ -338,31 +398,32 @@ void pasteStructure(EditorUI* ui, std::filesystem::path const& path) {
 
 } // namespace ss
 
+
 // ------------------------------------------------------------
 //  Wspolna baza okienek
 // ------------------------------------------------------------
 class SSBaseLayer : public FLAlertLayer {
 protected:
-    EditorUI* m_ui = nullptr;
     CCSize m_size;
+    CCPoint m_center;
 
-    bool initBase(EditorUI* ui, CCSize size, char const* title) {
+    bool initBase(CCSize size, char const* title) {
         if (!this->initWithColor({ 0, 0, 0, 150 })) return false;
-        m_ui = ui;
         m_size = size;
         auto win = CCDirector::get()->getWinSize();
+        m_center = ccp(win.width / 2, win.height / 2);
 
         m_mainLayer = CCLayer::create();
         this->addChild(m_mainLayer);
 
         auto bg = CCScale9Sprite::create("GJ_square01.png", { 0, 0, 80, 80 });
         bg->setContentSize(size);
-        bg->setPosition(ccp(win.width / 2, win.height / 2));
+        bg->setPosition(m_center);
         m_mainLayer->addChild(bg);
 
         auto label = CCLabelBMFont::create(title, "goldFont.fnt");
         label->setScale(.8f);
-        label->setPosition(ccp(win.width / 2, win.height / 2 + size.height / 2 - 20));
+        label->setPosition(m_center + ccp(0, size.height / 2 - 20));
         m_mainLayer->addChild(label);
 
         m_buttonMenu = CCMenu::create();
@@ -373,7 +434,7 @@ protected:
             CCSprite::createWithSpriteFrameName("GJ_closeBtn_001.png"),
             this, menu_selector(SSBaseLayer::onClose)
         );
-        closeBtn->setPosition(ccp(win.width / 2 - size.width / 2 + 5, win.height / 2 + size.height / 2 - 5));
+        closeBtn->setPosition(m_center + ccp(-size.width / 2 + 5, size.height / 2 - 5));
         closeBtn->setScale(.8f);
         m_buttonMenu->addChild(closeBtn);
 
@@ -392,154 +453,223 @@ public:
 };
 
 // ------------------------------------------------------------
-//  Okienko "Zapisz budowle"
+//  Okienko z polem na nazwe (dodawanie / zmiana nazwy)
 // ------------------------------------------------------------
-class SaveStructureLayer : public SSBaseLayer {
+class NameInputLayer : public SSBaseLayer {
     TextInput* m_input = nullptr;
+    std::function<void(std::string)> m_callback;
 
-    bool init(EditorUI* ui) {
-        if (!this->initBase(ui, { 300, 150 }, "Zapisz budowle")) return false;
-        auto win = CCDirector::get()->getWinSize();
+    bool init(char const* title, std::string const& start, std::function<void(std::string)> cb) {
+        if (!this->initBase({ 300, 150 }, title)) return false;
+        m_callback = std::move(cb);
 
         m_input = TextInput::create(240, "Nazwa budowli");
         m_input->setCommonFilter(CommonFilter::Any);
         m_input->setMaxCharCount(40);
-        m_input->setPosition(ccp(win.width / 2, win.height / 2 + 5));
+        m_input->setString(start);
+        m_input->setPosition(m_center + ccp(0, 5));
         m_mainLayer->addChild(m_input);
 
         auto btn = CCMenuItemSpriteExtra::create(
-            ButtonSprite::create("Zapisz"), this, menu_selector(SaveStructureLayer::onSave)
+            ButtonSprite::create("OK"), this, menu_selector(NameInputLayer::onOK)
         );
-        btn->setPosition(ccp(win.width / 2, win.height / 2 - 45));
+        btn->setPosition(m_center + ccp(0, -45));
         m_buttonMenu->addChild(btn);
 
         handleTouchPriority(this);
         return true;
     }
 
-    void onSave(CCObject*) {
+    void onOK(CCObject*) {
         std::string name = m_input->getString();
         if (name.empty()) {
             Notification::create("Wpisz nazwe!", NotificationIcon::Warning)->show();
             return;
         }
-        ss::saveSelection(m_ui, name);
+        auto cb = m_callback;
         this->onClose(nullptr);
+        if (cb) cb(name);
     }
 
 public:
-    static SaveStructureLayer* create(EditorUI* ui) {
-        auto ret = new SaveStructureLayer();
-        if (ret->init(ui)) { ret->autorelease(); return ret; }
+    static NameInputLayer* create(char const* title, std::string const& start, std::function<void(std::string)> cb) {
+        auto ret = new NameInputLayer();
+        if (ret->init(title, start, std::move(cb))) { ret->autorelease(); return ret; }
         delete ret;
         return nullptr;
     }
 };
 
 // ------------------------------------------------------------
-//  Okienko "Wklej budowle" (lista zapisanych)
+//  BIBLIOTEKA BUDOWLI
 // ------------------------------------------------------------
-class LoadStructureLayer : public SSBaseLayer {
-    static constexpr int PER_PAGE = 5;
-    std::vector<std::filesystem::path> m_files;
-    int m_page = 0;
-    CCMenu* m_listMenu = nullptr;
-    CCLabelBMFont* m_pageLabel = nullptr;
+class LibraryLayer : public SSBaseLayer {
+    EditorUI* m_ui = nullptr;
+    ScrollLayer* m_list = nullptr;
+    CCLabelBMFont* m_countLabel = nullptr;
+    std::vector<ss::StructureInfo> m_items;
+
+    static constexpr float LIST_W = 360.f;
+    static constexpr float LIST_H = 190.f;
+    static constexpr float ROW_H = 40.f;
 
     bool init(EditorUI* ui) {
-        if (!this->initBase(ui, { 340, 250 }, "Wklej budowle")) return false;
-        auto win = CCDirector::get()->getWinSize();
+        if (!this->initBase({ 400, 290 }, "Biblioteka budowli")) return false;
+        m_ui = ui;
 
-        m_listMenu = CCMenu::create();
-        m_listMenu->setPosition(ccp(0, 0));
-        m_mainLayer->addChild(m_listMenu);
+        // tlo listy
+        auto listBg = CCScale9Sprite::create("square02b_001.png", { 0, 0, 80, 80 });
+        listBg->setColor({ 0, 0, 0 });
+        listBg->setOpacity(80);
+        listBg->setContentSize({ LIST_W + 6, LIST_H + 6 });
+        listBg->setPosition(m_center + ccp(0, -5));
+        m_mainLayer->addChild(listBg);
 
-        auto prev = CCMenuItemSpriteExtra::create(
-            CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png"),
-            this, menu_selector(LoadStructureLayer::onPrev)
-        );
-        prev->setScale(.6f);
-        prev->setPosition(ccp(win.width / 2 - 140, win.height / 2 - 10));
-        m_buttonMenu->addChild(prev);
+        m_list = ScrollLayer::create({ LIST_W, LIST_H });
+        m_list->setPosition(m_center + ccp(-LIST_W / 2, -5 - LIST_H / 2));
+        m_mainLayer->addChild(m_list);
 
-        auto nextSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-        nextSpr->setFlipX(true);
-        auto next = CCMenuItemSpriteExtra::create(nextSpr, this, menu_selector(LoadStructureLayer::onNext));
-        next->setScale(.6f);
-        next->setPosition(ccp(win.width / 2 + 140, win.height / 2 - 10));
-        m_buttonMenu->addChild(next);
+        // przycisk "+ Dodaj zaznaczone"
+        auto addSpr = ButtonSprite::create("+ Dodaj zaznaczone", "bigFont.fnt", "GJ_button_01.png", .8f);
+        addSpr->setScale(.55f);
+        auto addBtn = CCMenuItemSpriteExtra::create(addSpr, this, menu_selector(LibraryLayer::onAdd));
+        addBtn->setPosition(m_center + ccp(60, -m_size.height / 2 + 22));
+        m_buttonMenu->addChild(addBtn);
 
-        m_pageLabel = CCLabelBMFont::create("", "goldFont.fnt");
-        m_pageLabel->setScale(.5f);
-        m_pageLabel->setPosition(ccp(win.width / 2, win.height / 2 - 110));
-        m_mainLayer->addChild(m_pageLabel);
+        m_countLabel = CCLabelBMFont::create("", "goldFont.fnt");
+        m_countLabel->setScale(.5f);
+        m_countLabel->setPosition(m_center + ccp(-120, -m_size.height / 2 + 22));
+        m_mainLayer->addChild(m_countLabel);
 
         this->refresh();
-        handleTouchPriority(this);
         return true;
     }
 
+    CCNode* makeRow(int idx, ss::StructureInfo const& info) {
+        auto row = CCNode::create();
+        row->setContentSize({ LIST_W, ROW_H });
+        row->setAnchorPoint({ 0, 0 });
+
+        auto bg = CCScale9Sprite::create("square02b_001.png", { 0, 0, 80, 80 });
+        bg->setColor(idx % 2 ? ccColor3B{ 161, 88, 44 } : ccColor3B{ 194, 114, 62 });
+        bg->setContentSize({ LIST_W - 4, ROW_H - 4 });
+        bg->setPosition(ccp(LIST_W / 2, ROW_H / 2));
+        row->addChild(bg);
+
+        std::string name = info.name;
+        if (name.size() > 22) name = name.substr(0, 21) + "...";
+        auto nameLbl = CCLabelBMFont::create(name.c_str(), "bigFont.fnt");
+        nameLbl->setAnchorPoint({ 0, .5f });
+        nameLbl->limitLabelWidth(170, .45f, .1f);
+        nameLbl->setPosition(ccp(10, ROW_H / 2 + 6));
+        row->addChild(nameLbl);
+
+        auto infoLbl = CCLabelBMFont::create(
+            fmt::format("{} obiektow, {} kolorow", info.objects, info.colors).c_str(), "chatFont.fnt"
+        );
+        infoLbl->setAnchorPoint({ 0, .5f });
+        infoLbl->setScale(.55f);
+        infoLbl->setPosition(ccp(10, ROW_H / 2 - 9));
+        row->addChild(infoLbl);
+
+        auto menu = CCMenu::create();
+        menu->setPosition(ccp(0, 0));
+        menu->setContentSize(row->getContentSize());
+        row->addChild(menu);
+
+        auto addButton = [&](char const* text, char const* tex, SEL_MenuHandler sel, float x, float w) {
+            auto spr = ButtonSprite::create(text, w, true, "bigFont.fnt", tex, 25, .5f);
+            spr->setScale(.7f);
+            auto btn = CCMenuItemSpriteExtra::create(spr, this, sel);
+            btn->setTag(idx);
+            btn->setPosition(ccp(x, ROW_H / 2));
+            menu->addChild(btn);
+        };
+        addButton("Wstaw", "GJ_button_01.png", menu_selector(LibraryLayer::onInsert), LIST_W - 120, 60);
+        addButton("Nazwa", "GJ_button_04.png", menu_selector(LibraryLayer::onRename), LIST_W - 62, 50);
+        addButton("X", "GJ_button_06.png", menu_selector(LibraryLayer::onDelete), LIST_W - 20, 15);
+        return row;
+    }
+
     void refresh() {
-        m_files = ss::listStructures();
-        int pages = std::max(1, (int(m_files.size()) + PER_PAGE - 1) / PER_PAGE);
-        m_page = std::clamp(m_page, 0, pages - 1);
-        m_pageLabel->setString(fmt::format("Strona {}/{}", m_page + 1, pages).c_str());
+        m_items.clear();
+        for (auto const& p : ss::listStructures()) m_items.push_back(ss::readInfo(p));
+        m_countLabel->setString(fmt::format("Budowli: {}", m_items.size()).c_str());
 
-        m_listMenu->removeAllChildren();
-        auto win = CCDirector::get()->getWinSize();
+        auto content = m_list->m_contentLayer;
+        content->removeAllChildren();
 
-        if (m_files.empty()) {
-            auto lbl = CCLabelBMFont::create("Brak zapisanych budowli", "bigFont.fnt");
-            lbl->setScale(.45f);
-            lbl->setPosition(ccp(win.width / 2, win.height / 2));
-            m_listMenu->addChild(lbl);
-            return;
+        float totalH = std::max(LIST_H, ROW_H * m_items.size());
+        content->setContentSize({ LIST_W, totalH });
+
+        if (m_items.empty()) {
+            auto lbl = CCLabelBMFont::create(
+                "Pusto! Zaznacz budowle i kliknij\n\"+ Dodaj zaznaczone\"", "bigFont.fnt"
+            );
+            lbl->setAlignment(kCCTextAlignmentCenter);
+            lbl->setScale(.4f);
+            lbl->setPosition(ccp(LIST_W / 2, totalH / 2));
+            content->addChild(lbl);
         }
 
-        float top = win.height / 2 + 65;
-        for (int i = 0; i < PER_PAGE; i++) {
-            int idx = m_page * PER_PAGE + i;
-            if (idx >= int(m_files.size())) break;
-            float y = top - i * 35;
-
-            std::string name = m_files[idx].stem().string();
-            if (name.size() > 18) name = name.substr(0, 17) + "...";
-
-            auto pasteSpr = ButtonSprite::create(name.c_str(), 200, true, "bigFont.fnt", "GJ_button_01.png", 30, .5f);
-            auto pasteBtn = CCMenuItemSpriteExtra::create(pasteSpr, this, menu_selector(LoadStructureLayer::onPaste));
-            pasteBtn->setTag(idx);
-            pasteBtn->setPosition(ccp(win.width / 2 - 20, y));
-            m_listMenu->addChild(pasteBtn);
-
-            auto delSpr = ButtonSprite::create("X", 20, true, "bigFont.fnt", "GJ_button_06.png", 30, .5f);
-            auto delBtn = CCMenuItemSpriteExtra::create(delSpr, this, menu_selector(LoadStructureLayer::onDelete));
-            delBtn->setTag(idx);
-            delBtn->setPosition(ccp(win.width / 2 + 110, y));
-            m_listMenu->addChild(delBtn);
+        for (size_t i = 0; i < m_items.size(); i++) {
+            auto row = this->makeRow(static_cast<int>(i), m_items[i]);
+            row->setPosition(ccp(0, totalH - ROW_H * (i + 1)));
+            content->addChild(row);
         }
+
+        m_list->scrollToTop();
         handleTouchPriority(this, true);
     }
 
-    void onPrev(CCObject*) { m_page--; this->refresh(); }
-    void onNext(CCObject*) { m_page++; this->refresh(); }
+    ss::StructureInfo const* itemFrom(CCObject* sender) {
+        int idx = static_cast<CCNode*>(sender)->getTag();
+        if (idx < 0 || idx >= int(m_items.size())) return nullptr;
+        return &m_items[idx];
+    }
 
-    void onPaste(CCObject* sender) {
-        int idx = sender->getTag();
-        if (idx < 0 || idx >= int(m_files.size())) return;
-        auto path = m_files[idx];
+    void onAdd(CCObject*) {
+        auto sel = m_ui->getSelectedObjects();
+        if (!sel || sel->count() == 0) {
+            Notification::create("Najpierw zaznacz budowle w edytorze!", NotificationIcon::Warning)->show();
+            return;
+        }
+        Ref<LibraryLayer> self = this;
+        if (auto l = NameInputLayer::create("Nowa budowla", "", [self](std::string name) {
+            if (ss::saveSelection(self->m_ui, name)) self->refresh();
+        })) l->show();
+    }
+
+    void onInsert(CCObject* sender) {
+        auto item = this->itemFrom(sender);
+        if (!item) return;
+        auto path = item->path;
         auto ui = m_ui;
         this->onClose(nullptr);
         ss::pasteStructure(ui, path);
     }
 
+    void onRename(CCObject* sender) {
+        auto item = this->itemFrom(sender);
+        if (!item) return;
+        auto path = item->path;
+        Ref<LibraryLayer> self = this;
+        if (auto l = NameInputLayer::create("Zmien nazwe", item->name, [self, path](std::string name) {
+            if (!ss::renameStructure(path, name)) {
+                Notification::create("Nie udalo sie zmienic nazwy", NotificationIcon::Error)->show();
+            }
+            self->refresh();
+        })) l->show();
+    }
+
     void onDelete(CCObject* sender) {
-        int idx = sender->getTag();
-        if (idx < 0 || idx >= int(m_files.size())) return;
-        auto path = m_files[idx];
-        Ref<LoadStructureLayer> self = this;
+        auto item = this->itemFrom(sender);
+        if (!item) return;
+        auto path = item->path;
+        Ref<LibraryLayer> self = this;
         geode::createQuickPopup(
-            "Usun",
-            fmt::format("Na pewno usunac <cy>{}</c>?", path.stem().string()),
+            "Usun budowle",
+            fmt::format("Na pewno usunac <cy>{}</c> z biblioteki?", item->name),
             "Nie", "Usun",
             [self, path](auto, bool yes) {
                 if (!yes) return;
@@ -551,8 +681,8 @@ class LoadStructureLayer : public SSBaseLayer {
     }
 
 public:
-    static LoadStructureLayer* create(EditorUI* ui) {
-        auto ret = new LoadStructureLayer();
+    static LibraryLayer* create(EditorUI* ui) {
+        auto ret = new LibraryLayer();
         if (ret->init(ui)) { ret->autorelease(); return ret; }
         delete ret;
         return nullptr;
@@ -560,7 +690,7 @@ public:
 };
 
 // ------------------------------------------------------------
-//  Przyciski w edytorze
+//  Przycisk "Biblioteka" w edytorze
 // ------------------------------------------------------------
 class $modify(SSEditorUI, EditorUI) {
     bool init(LevelEditorLayer* lel) {
@@ -570,32 +700,18 @@ class $modify(SSEditorUI, EditorUI) {
         auto menu = CCMenu::create();
         menu->setID("structure-saver-menu"_spr);
 
-        auto saveSpr = ButtonSprite::create("Zapisz budowle", "bigFont.fnt", "GJ_button_01.png", .8f);
-        saveSpr->setScale(.45f);
-        auto saveBtn = CCMenuItemSpriteExtra::create(saveSpr, this, menu_selector(SSEditorUI::onSSSave));
-        menu->addChild(saveBtn);
+        auto spr = ButtonSprite::create("Biblioteka", "bigFont.fnt", "GJ_button_02.png", .8f);
+        spr->setScale(.5f);
+        auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(SSEditorUI::onSSLibrary));
+        btn->setID("library-button"_spr);
+        menu->addChild(btn);
 
-        auto loadSpr = ButtonSprite::create("Wklej budowle", "bigFont.fnt", "GJ_button_02.png", .8f);
-        loadSpr->setScale(.45f);
-        auto loadBtn = CCMenuItemSpriteExtra::create(loadSpr, this, menu_selector(SSEditorUI::onSSLoad));
-        menu->addChild(loadBtn);
-
-        menu->alignItemsHorizontallyWithPadding(6.f);
         menu->setPosition(ccp(win.width / 2, win.height - 50));
         this->addChild(menu, 10);
         return true;
     }
 
-    void onSSSave(CCObject*) {
-        auto sel = this->getSelectedObjects();
-        if (!sel || sel->count() == 0) {
-            Notification::create("Najpierw zaznacz budowle!", NotificationIcon::Warning)->show();
-            return;
-        }
-        if (auto layer = SaveStructureLayer::create(this)) layer->show();
-    }
-
-    void onSSLoad(CCObject*) {
-        if (auto layer = LoadStructureLayer::create(this)) layer->show();
+    void onSSLibrary(CCObject*) {
+        if (auto layer = LibraryLayer::create(this)) layer->show();
     }
 };

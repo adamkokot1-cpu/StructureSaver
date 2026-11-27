@@ -4,10 +4,13 @@ Zapisujesz zaznaczoną budowlę razem z jej kolorami i wklejasz ją do innego po
 Kolory BG i Ground (G, G2, MG) **nie są** kopiowane.
 
 ## Jak używać
-1. W edytorze zaznacz budowlę.
-2. Kliknij **Zapisz budowle** u góry ekranu, wpisz nazwę i kliknij **Zapisz**.
-3. Otwórz inny poziom, kliknij **Wklej budowle** i wybierz ją z listy.
-   Budowla pojawi się na środku ekranu.
+W edytorze u góry jest przycisk **Biblioteka**. Otwiera listę wszystkich zapisanych budowli:
+- **+ Dodaj zaznaczone**: zaznacz budowlę w edytorze, kliknij, wpisz nazwę i budowla trafia do biblioteki.
+- **Wstaw**: wstawia budowlę na środek ekranu (z jej kolorami).
+- **Nazwa**: zmienia nazwę budowli.
+- **X**: usuwa budowlę z biblioteki.
+
+Biblioteka jest wspólna dla wszystkich poziomów.
 
 Kolory dostają **wolne numery kanałów** w nowym poziomie, więc nie psują
 kolorów, które już tam są (np. kanał 5 może się zmienić na 12, ale wygląda tak samo).
